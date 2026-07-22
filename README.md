@@ -37,8 +37,4 @@ An automated, production-ready n8n workflow designed for logistics providers, fr
 
 ---
 
-## 📂 Repository Structure
-
-```text
-├── workflow.json      # Main n8n workflow JSON file
-└── README.md          # Project documentation<img width="1680" height="924" alt="Screenshot 2026-07-22 at 10 14 59 AM" src="https://github.com/user-attachments/assets/dbb9c2ca-7fe2-4ae1-a972-1341f0ff578a" />
+<img width="1680" height="924" alt="Screenshot 2026-07-22 at 10 14 59 AM" src="https://github.com/user-attachments/assets/dbb9c2ca-7fe2-4ae1-a972-1341f0ff578a" />
