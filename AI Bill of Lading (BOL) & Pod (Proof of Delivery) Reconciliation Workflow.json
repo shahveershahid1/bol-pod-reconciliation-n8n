@@ -1,0 +1,665 @@
+{
+  "name": "AI Bill of Lading (BOL) & Pod (Proof of Delivery) Reconciliation Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "has:attachment filename:pdf (subject:\"BOL\" OR subject:\"POD\" OR subject:\"Delivery\" OR subject:\"Shipment\")"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -1104,
+        -224
+      ],
+      "id": "f8e7a4ed-c205-4274-ab06-9ce741b3d131",
+      "name": "Gmail Trigger",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQ2uOxHw9SpKfOYU",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -656,
+        -224
+      ],
+      "id": "60a235a1-4ffe-4442-b5cb-19bf6dd5956e",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Split multiple email attachments into individual item rows\nconst item = $input.first();\nconst binaryKeys = Object.keys(item.binary || {});\n\nconst results = [];\n\nfor (const key of binaryKeys) {\n  results.push({\n    json: {\n      attachment_key: key,\n      file_name: item.binary[key].fileName\n    },\n    binary: {\n      data: item.binary[key] // Normalizes every attachment to 'data'\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -896,
+        -224
+      ],
+      "id": "6cccd4cf-7da0-437a-9ca2-ad1360122114",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format extracted document text with metadata\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const extractedText = item.json?.text || item.json?.extractedText || '';\n  const fileName = item.json?.file_name || item.binary?.data?.fileName || 'UNKNOWN_FILE.pdf';\n  \n  results.push({\n    json: {\n      document_id: `DOC-${Date.now()}-${Math.floor(Math.random() * 1000)}`,\n      file_name: fileName,\n      raw_text: extractedText.trim(),\n      char_count: extractedText.trim().length,\n      received_at: new Date().toISOString()\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        -224
+      ],
+      "id": "2f282eb3-98ce-486a-9a85-3d7241d01fc7",
+      "name": "Format Raw Payload"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pre-AI Validation Firewall for BOL / POD Documents\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json;\n  const text = (data.raw_text || '').toUpperCase();\n  const charCount = data.char_count || 0;\n\n  // Check 1: Minimum text length check (Filters corrupted/scanned empty PDFs)\n  if (charCount < 50) {\n    results.push({\n      json: {\n        ...data,\n        passed_guardrail: false,\n        failure_reason: 'UNREADABLE_OR_EMPTY_PDF',\n        confidence_score: 0.0\n      }\n    });\n    continue;\n  }\n\n  // Check 2: Key logistics terms validation\n  const bolKeywords = ['BILL OF LADING', 'BOL', 'PROOF OF DELIVERY', 'POD', 'SHIPPER', 'CONSIGNEE', 'RECEIVED', 'FREIGHT'];\n  const matched = bolKeywords.filter(kw => text.includes(kw));\n\n  if (matched.length < 2) {\n    results.push({\n      json: {\n        ...data,\n        passed_guardrail: false,\n        failure_reason: 'INVALID_DOCUMENT_TYPE_MISSING_LOGISTICS_KEYWORDS',\n        matched_keywords: matched,\n        confidence_score: 0.2\n      }\n    });\n    continue;\n  }\n\n  // Passed Guardrail\n  results.push({\n    json: {\n      ...data,\n      passed_guardrail: true,\n      failure_reason: null,\n      matched_keywords: matched,\n      confidence_score: 0.95\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -256,
+        -224
+      ],
+      "id": "63b7e247-3347-47e3-9d7b-5122e7d131dd",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "7b1a615f-dd10-427c-a0d1-399f0950442b",
+              "leftValue": "={{ $json.passed_guardrail }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -48,
+        -224
+      ],
+      "id": "689d1fe9-55a2-4f34-a0c9-46706d7402f6",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=CRITICAL INSTRUCTION: Respond ONLY with valid raw JSON matching the requested schema. Do NOT include intro text, conversational sentences, or commentary like \"Understood\" or \"Here is the JSON\". Start your response directly with '{' and end with '}'.\n\nYou are an expert AI logistics document parser specializing in Bills of Lading (BOL) and Proof of Delivery (POD) documents.\n\nExtract structured JSON data accurately from the provided raw text. Follow these rules:\n1. Extract exact values without hallucinating missing data.\n2. If a field is not present or unreadable, set its value to null.\n3. Identify whether any Overage, Shortage, or Damage (OS&D) notes or exceptions are written on the slip.\n4. Verify whether a receiver/driver signature or stamp is explicitly present in the text. {{ $json.raw_text }}",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        192,
+        -240
+      ],
+      "id": "731988c0-dc71-465d-b939-eebcc47f644a",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Post-AI Guardrail Node\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json;\n\n  // Extract critical fields with fallbacks for nested keys\n  const bolNum = data.related_bol_id || \n                 data.document_info?.related_bol_id || \n                 data.delivery_receipt_id || \n                 data.document_info?.delivery_receipt_id || \n                 data.bol_number || \n                 data.bol_id;\n\n  const deliveryDate = data.arrival_date || \n                       data.shipment_arrival?.arrival_date || \n                       data.delivery_date;\n\n  // Missing Fields Check\n  const missingFields = [];\n  if (!bolNum) missingFields.push('bol_number');\n  if (!deliveryDate) missingFields.push('delivery_date');\n\n  // OS&D Check\n  const hasOsd = data.osd_exceptions?.has_exceptions || \n                 data.has_osd_exceptions || \n                 false;\n\n  // Logic Decision\n  let requiresHumanReview = false;\n  let reviewReason = null;\n\n  if (missingFields.length > 0) {\n    requiresHumanReview = true;\n    reviewReason = `MISSING_REQUIRED_FIELDS: ${missingFields.join(', ')}`;\n  } else if (hasOsd) {\n    requiresHumanReview = true;\n    reviewReason = `OS&D_EXCEPTION_FLAGGED: ${data.osd_notes || data.condition_at_delivery || 'Damage/Shortage reported'}`;\n  }\n\n  results.push({\n    json: {\n      ...data,\n      clean_bol_number: bolNum || 'UNKNOWN_BOL',\n      delivery_date: deliveryDate || null,\n      requires_human_review: requiresHumanReview,\n      review_reason: reviewReason,\n      processed_timestamp: new Date().toISOString()\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        -240
+      ],
+      "id": "cbde9220-2a0e-4f03-ae4f-25269f9d164c",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a1c533fe-76b3-455a-9a5c-36f186662b9b",
+              "leftValue": "={{ $json.requires_human_review }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        848,
+        -240
+      ],
+      "id": "c936f35a-c4b1-4b7d-91ea-9f9cc24ea8a5",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean and parse Gemini response into a structured JSON object\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  let rawResponse = item.json?.text || item.json?.output || item.json?.message?.content || item.json;\n\n  // If the response is already an object, pass it through\n  if (typeof rawResponse === 'object' && rawResponse !== null) {\n    results.push({ json: rawResponse });\n    continue;\n  }\n\n  // Remove Markdown code blocks if present (```json ... ```)\n  if (typeof rawResponse === 'string') {\n    let cleanText = rawResponse\n      .replace(/```json/gi, '')\n      .replace(/```/g, '')\n      .trim();\n\n    try {\n      const parsedJson = JSON.parse(cleanText);\n      results.push({ json: parsedJson });\n    } catch (error) {\n      // Fallback if parsing fails\n      results.push({\n        json: {\n          parsing_error: true,\n          error_message: error.message,\n          raw_output: rawResponse\n        }\n      });\n    }\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -240
+      ],
+      "id": "ccf1064a-598b-4daf-a71c-9facdb0a7813",
+      "name": "Code in JavaScript3"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.1,
+      "position": [
+        128,
+        -16
+      ],
+      "id": "f0c15040-907e-4308-9780-fdf8620f2b0b",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": null,
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1qQAxbHYaTFrSjy4W_t8vjI57xGCUXuoDhLhq6F0Yi1E",
+          "mode": "list",
+          "cachedResultName": "Emails",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1qQAxbHYaTFrSjy4W_t8vjI57xGCUXuoDhLhq6F0Yi1E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 100614845,
+          "mode": "list",
+          "cachedResultName": "Sheet4",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1qQAxbHYaTFrSjy4W_t8vjI57xGCUXuoDhLhq6F0Yi1E/edit#gid=100614845"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "bol_number",
+              "displayName": "bol_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "document_type",
+              "displayName": "document_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "destination_name",
+              "displayName": "destination_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "arrival_date",
+              "displayName": "arrival_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "arrival_time",
+              "displayName": "arrival_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "condition_notes",
+              "displayName": "condition_notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "has_osd_exceptions",
+              "displayName": "has_osd_exceptions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "osd_details",
+              "displayName": "osd_details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "receiver_name",
+              "displayName": "receiver_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "signature_present",
+              "displayName": "signature_present",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "requires_review",
+              "displayName": "requires_review",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1200,
+        -256
+      ],
+      "id": "0bf4e1ce-10a5-4c3a-8a4d-01e058658f0f",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLK1yLXz0jVf7ryi",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Gmail Trigger').item.json.headers.from }}",
+        "subject": "=🚨 Exception Flagged: Load {{ $json.clean_bol_number }}",
+        "message": "=<h3>🚨 Load Discrepancy / HITL Review Needed</h3> <p>Gemini parsed the document, but a guardrail flag was triggered:</p> <ul>   <li><b>BOL / Load ID:</b> {{ $json.clean_bol_number }}</li>   <li><b>Review Reason:</b> {{ $json.review_reason }}</li>   <li><b>OS&D Exception:</b> {{ $json.has_osd_exceptions ? 'YES - ' + $json.osd_notes : 'None' }}</li>   <li><b>Delivery Date:</b> {{ $json.delivery_date || 'MISSING' }}</li> </ul> <p><i>Please review this load manually in the dashboard before releasing for invoicing.</i></p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        624,
+        16
+      ],
+      "id": "8cc5d319-b51f-4cc0-bb43-e31b74801ce3",
+      "name": "Send a message",
+      "webhookId": "f96aa427-8ef1-4bac-b8b4-709a219213b3",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQ2uOxHw9SpKfOYU",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BGS5UV31V",
+          "mode": "list",
+          "cachedResultName": "social"
+        },
+        "text": "=🚨 *Human Review Required for Load: {{ $json.clean_bol_number }}*\n*Reason:* `{{ $json.review_reason }}`\n*OS&D Notes:* {{ $json.osd_notes || 'None' }}\n\n🔗 <https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit|Open Google Sheet to Review>",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        864,
+        16
+      ],
+      "id": "4c3a012b-ea1e-4e3d-a343-f854230e4eb5",
+      "name": "Send a message1",
+      "webhookId": "4606c01f-d1f8-4427-9de6-add874515779",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "QDeCqaK1edS3ArHk",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Gmail Trigger').item.json.headers.from }}",
+        "subject": "⚠️ Pre-AI Alert: Invalid / Unreadable Document Received",
+        "message": "=<h3>⚠️ Unreadable / Invalid File Alert</h3> <p>An email was received but failed pre-AI document validation.</p> <ul>   <li><b>File Name:</b> {{ $json.file_name }}</li>   <li><b>Failure Reason:</b> {{ $json.failure_reason }}</li>   <li><b>Received Timestamp:</b> {{ $json.received_at }}</li> </ul> <p><i>Please reach out to the sender to request a clean PDF copy.</i></p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -464,
+        -16
+      ],
+      "id": "8fd0532f-f061-46e1-ab8d-e06c491a3fa0",
+      "name": "Send a message2",
+      "webhookId": "623859f9-0c63-420c-b63e-e8e40773a444",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQ2uOxHw9SpKfOYU",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BJ1SAB7QQ",
+          "mode": "list",
+          "cachedResultName": "all-n8n-testing"
+        },
+        "text": "=⚠️ *Pre-AI Exception Flagged* *File Name:* {{ $json.file_name }} *Reason:* `{{ $json.failure_reason }}` *Action Required:* Request clean document copy from sender.",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        -240,
+        0
+      ],
+      "id": "c8d25c7f-8a05-45fe-b1dc-1f8b6bdcacce",
+      "name": "Send a message3",
+      "webhookId": "e82dc832-0332-464f-b16c-6bd6cb2c6db0",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "QDeCqaK1edS3ArHk",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Robust Flattening for Google Sheets\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json;\n\n  results.push({\n    json: {\n      // BOL & Doc Type\n      bol_number: data.bol_id || data.bol_number || data.clean_bol_number || 'N/A',\n      document_type: data.document_type || data.document_info?.document_type || 'Proof of Delivery',\n      \n      // Destination / Consignee\n      destination_name: data.destination || data.destination_name || data.consignee_name || data.shipment_arrival?.destination_name || 'N/A',\n      \n      // Arrival Dates & Times\n      arrival_date: data.arrival_date || data.delivery_date || data.shipment_arrival?.arrival_date || 'N/A',\n      arrival_time: data.arrival_time || data.shipment_arrival?.arrival_time || 'N/A',\n\n      // Conditions & Exceptions\n      condition_notes: data.condition_notes || data.condition_at_delivery || 'Good Condition',\n      has_osd_exceptions: (data.has_osd_exceptions || data.osd_exceptions?.has_exceptions) ? 'YES' : 'NO',\n      osd_details: data.osd_notes || data.osd_exceptions?.details || 'None',\n\n      // Verification & Signatures\n      receiver_name: data.receiver_name || data.verification?.receiver_name || 'N/A',\n      signature_present: (data.signature_present || data.verification?.signature_present) ? 'YES' : 'NO',\n      requires_review: data.requires_human_review ? 'YES' : 'NO'\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        -256
+      ],
+      "id": "b3bb76d4-41c6-4c6b-8e4a-5710fd59b56d",
+      "name": "Code in JavaScript4"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Format Raw Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Raw Payload": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a message2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send a message3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript3": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send a message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message1": {
+      "main": [
+        []
+      ]
+    },
+    "Code in JavaScript4": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "74919df9-a8ac-4d84-aad8-72e956c07141",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "9f68c03645af2698093b944f39c6c09f20dc21fc528a81fdb26591e884ce4030"
+  },
+  "nodeGroups": [],
+  "id": "gEtpXY9LaNPR8zAv",
+  "tags": []
+}
